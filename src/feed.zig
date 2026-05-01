@@ -23,9 +23,9 @@ pub const Feed = struct {
     height: c_int,
     items: []Item,
     n_items: usize = 0,
-    selected: u32 = 0,
-    top_item: u32 = 0,
-    bottom_item: u32 = 0,
+    selected: usize = 0,
+    top_item: usize = 0,
+    bottom_item: usize = 0,
 };
 
 const FetchError = error{WrongStatusCode};
@@ -172,12 +172,15 @@ pub fn printFeed(feed: *Feed, allocator: std.mem.Allocator) void {
         feed.items[i].y = top_y + lines;
 
         if (lines > feed.height) {
-            break;
+            feed.bottom_item = i - 1;
+
+            _ = nc.wrefresh(feed.win);
+            return;
         }
 
         lines += printItem(feed.items[i], feed, allocator) + 1;
     }
-
+    feed.bottom_item = feed.n_items - 1;
     _ = nc.wrefresh(feed.win);
 }
 
