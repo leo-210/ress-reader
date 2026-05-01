@@ -3,43 +3,92 @@ const nc = @cImport({
 });
 
 const std = @import("std");
+
 const util = @import("./util.zig");
+const parser = @import("./xml/parser.zig");
 
 const offset = 4;
 
 pub const Item = struct {
     title: [*:0]const u8,
     desc: [*:0]const u8,
+    link: [*:0]const u8,
     y: c_int = 0,
 };
 
 pub const Feed = struct {
     win: ?*nc.WINDOW,
+    link: []const u8,
     width: c_int,
     height: c_int,
-    items: []*Item,
+    items: []Item,
+    n_items: usize = 0,
     selected: u32 = 0,
     top_item: u32 = 0,
     bottom_item: u32 = 0,
 };
 
-pub fn initFeed(height: c_int, width: c_int, y: c_int, x: c_int, n_items: u32, allocator: std.mem.Allocator) Feed {
+const FetchError = error{WrongStatusCode};
+
+fn fetch(link: []const u8, buff: []u8, allocator: std.mem.Allocator) !usize {
+    const url = try std.Uri.parse(link);
+
+    var client = std.http.Client{ .allocator = allocator };
+    defer client.deinit();
+
+    var hbuffer: [1024]u8 = undefined;
+    const options = std.http.Client.RequestOptions{ .server_header_buffer = &hbuffer };
+
+    var req = try client.open(std.http.Method.GET, url, options);
+    defer req.deinit();
+    _ = try req.send();
+    _ = try req.finish();
+    _ = try req.wait();
+
+    if (req.response.status != std.http.Status.ok) {
+        return FetchError.WrongStatusCode;
+    }
+
+    return req.read(buff);
+}
+
+const buff_size = 1 << 14;
+
+pub fn fetchFeed(f: *Feed, allocator: std.mem.Allocator) !void {
+    const buff = allocator.alloc(u8, buff_size) catch @panic("out of memory");
+    defer allocator.free(buff);
+
+    const i = try fetch(f.link, buff, allocator);
+
+    const items: []parser.Item = allocator.alloc(parser.Item, f.items.len) catch @panic("out of memory");
+    defer allocator.free(items);
+    const j = try parser.parse(buff[0..i], items);
+
+    f.n_items = j;
+
+    for (0..j) |k| {
+        f.items[k].y = 0;
+        f.items[k].title = allocator.dupeZ(u8, items[k].title) catch @panic("out of memory");
+        f.items[k].desc = allocator.dupeZ(u8, items[k].desc) catch @panic("out of memory");
+        f.items[k].link = allocator.dupeZ(u8, items[k].link) catch @panic("out of memory");
+    }
+}
+
+pub fn initFeed(f: *Feed, link: []const u8, height: c_int, width: c_int, y: c_int, x: c_int) void {
     const win = nc.newwin(height, width, y, x);
 
     _ = nc.keypad(win, true);
-
     _ = nc.box(win, 0, 0);
 
-    const items = allocator.alloc(*Item, n_items) catch @panic("out of memory");
+    f.win = win;
+    f.width = width - 3;
+    f.height = height - 2;
+    f.link = link;
 
-    const f: Feed = .{
-        .win = win,
-        .width = width - 2,
-        .height = height - 2,
-        .items = items,
-    };
-
-    return f;
+    f.top_item = 0;
+    f.bottom_item = 0;
+    f.selected = 0;
+    f.n_items = 0;
 }
 
 fn wrapText(text: [*:0]const u8, width: c_int, allocator: std.mem.Allocator) [*:0]u8 {
@@ -88,7 +137,7 @@ fn printWrappedText(text: [*:0]const u8, len: u64, x: c_int, y: c_int, win: ?*nc
     return lines;
 }
 
-fn printItem(item: *Item, feed: Feed, allocator: std.mem.Allocator) c_int {
+fn printItem(item: Item, feed: *Feed, allocator: std.mem.Allocator) c_int {
     const y = item.y - feed.items[feed.top_item].y + 1;
 
     _ = nc.mvwprintw(feed.win, y, 1, " *  ");
@@ -111,7 +160,7 @@ fn printItem(item: *Item, feed: Feed, allocator: std.mem.Allocator) c_int {
     return lines;
 }
 
-pub fn printFeed(feed: Feed, allocator: std.mem.Allocator) void {
+pub fn printFeed(feed: *Feed, allocator: std.mem.Allocator) void {
     _ = nc.werase(feed.win);
     _ = nc.box(feed.win, 0, 0);
 
@@ -119,7 +168,7 @@ pub fn printFeed(feed: Feed, allocator: std.mem.Allocator) void {
 
     var lines: c_int = 0;
 
-    for (feed.top_item..feed.items.len) |i| {
+    for (feed.top_item..feed.n_items) |i| {
         feed.items[i].y = top_y + lines;
 
         if (lines > feed.height) {
@@ -132,7 +181,7 @@ pub fn printFeed(feed: Feed, allocator: std.mem.Allocator) void {
     _ = nc.wrefresh(feed.win);
 }
 
-pub fn moveCursor(feed: Feed) void {
+pub fn moveCursor(feed: *Feed) void {
     const x = 2;
     const y = feed.items[feed.selected].y - feed.items[feed.top_item].y + 1;
 
@@ -148,7 +197,7 @@ pub fn loop(f: *Feed, c: c_int, allocator: std.mem.Allocator) void {
                 f.selected += 1;
                 f.top_item += 1;
 
-                printFeed(f.*, allocator);
+                printFeed(f, allocator);
             } else {
                 // TODO indicate that it is the end of the feed
                 return;
@@ -161,7 +210,7 @@ pub fn loop(f: *Feed, c: c_int, allocator: std.mem.Allocator) void {
                 f.selected -= 1;
                 f.top_item -= 1;
 
-                printFeed(f.*, allocator);
+                printFeed(f, allocator);
             } else {
                 // TODO same
                 return;
@@ -172,5 +221,5 @@ pub fn loop(f: *Feed, c: c_int, allocator: std.mem.Allocator) void {
         },
     }
 
-    moveCursor(f.*);
+    moveCursor(f);
 }
