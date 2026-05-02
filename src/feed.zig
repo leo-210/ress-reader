@@ -18,11 +18,18 @@ pub const Item = struct {
 
 pub const Feed = struct {
     win: ?*nc.WINDOW,
+
     link: []const u8,
+
+    fetched: bool = false,
+    loading: bool = false,
+
     width: c_int,
     height: c_int,
+
     items: []Item,
     n_items: usize = 0,
+
     selected: usize = 0,
     top_item: usize = 0,
     bottom_item: usize = 0,
@@ -72,6 +79,12 @@ pub fn fetchFeed(f: *Feed, allocator: std.mem.Allocator) !void {
         f.items[k].desc = allocator.dupeZ(u8, items[k].desc) catch @panic("out of memory");
         f.items[k].link = allocator.dupeZ(u8, items[k].link) catch @panic("out of memory");
     }
+
+    f.fetched = true;
+    f.loading = false;
+
+    f.top_item = 0;
+    f.selected = 0;
 }
 
 pub fn initFeed(f: *Feed, link: []const u8, height: c_int, width: c_int, y: c_int, x: c_int) void {
@@ -81,14 +94,20 @@ pub fn initFeed(f: *Feed, link: []const u8, height: c_int, width: c_int, y: c_in
     _ = nc.box(win, 0, 0);
 
     f.win = win;
+
     f.width = width - 3;
     f.height = height - 2;
+
     f.link = link;
+
+    f.fetched = false;
+    f.loading = false;
+
+    f.n_items = 0;
 
     f.top_item = 0;
     f.bottom_item = 0;
     f.selected = 0;
-    f.n_items = 0;
 }
 
 fn wrapText(text: [*:0]const u8, width: c_int, allocator: std.mem.Allocator) [*:0]u8 {
@@ -160,9 +179,41 @@ fn printItem(item: Item, feed: *Feed, allocator: std.mem.Allocator) c_int {
     return lines;
 }
 
-pub fn printFeed(feed: *Feed, allocator: std.mem.Allocator) void {
+pub fn wipeFeed(feed: *Feed) void {
     _ = nc.werase(feed.win);
     _ = nc.box(feed.win, 0, 0);
+    _ = nc.wrefresh(feed.win);
+}
+
+pub fn printFeed(feed: *Feed, allocator: std.mem.Allocator) void {
+    _ = nc.werase(feed.win);
+
+    if (!feed.fetched) {
+        _ = nc.curs_set(0);
+
+        const not_loadind_text = "Press r to fetch articles.";
+        const loading_text = "Loading feed...";
+
+        var text: [*:0]const u8 = undefined;
+        var l: c_int = 0;
+
+        if (feed.loading) {
+            text = allocator.dupeZ(u8, loading_text) catch @panic("out of memory");
+            l = @intCast(loading_text.len);
+        } else {
+            text = allocator.dupeZ(u8, not_loadind_text) catch @panic("out of memory");
+            l = @intCast(not_loadind_text.len);
+        }
+        defer allocator.free(std.mem.span(text));
+
+        _ = nc.mvwprintw(feed.win, @divFloor(feed.height, 2), @divFloor(feed.width - l, 2), text);
+        _ = nc.box(feed.win, 0, 0);
+        _ = nc.wrefresh(feed.win);
+
+        return;
+    }
+
+    _ = nc.curs_set(1);
 
     const top_y = feed.items[feed.top_item].y;
 
@@ -174,6 +225,7 @@ pub fn printFeed(feed: *Feed, allocator: std.mem.Allocator) void {
         if (lines > feed.height) {
             feed.bottom_item = i - 1;
 
+            _ = nc.box(feed.win, 0, 0);
             _ = nc.wrefresh(feed.win);
             return;
         }
@@ -181,6 +233,8 @@ pub fn printFeed(feed: *Feed, allocator: std.mem.Allocator) void {
         lines += printItem(feed.items[i], feed, allocator) + 1;
     }
     feed.bottom_item = feed.n_items - 1;
+
+    _ = nc.box(feed.win, 0, 0);
     _ = nc.wrefresh(feed.win);
 }
 
@@ -194,7 +248,7 @@ pub fn moveCursor(feed: *Feed) void {
 pub fn loop(f: *Feed, c: c_int, allocator: std.mem.Allocator) void {
     switch (c) {
         nc.KEY_DOWN => {
-            if (f.selected < f.bottom_item) {
+            if (f.selected < f.bottom_item - 1) {
                 f.selected += 1;
             } else if (f.selected < f.items.len - 1) {
                 f.selected += 1;
@@ -218,6 +272,18 @@ pub fn loop(f: *Feed, c: c_int, allocator: std.mem.Allocator) void {
                 // TODO same
                 return;
             }
+        },
+        'r' => {
+            f.fetched = false;
+            f.loading = true;
+
+            printFeed(f, allocator);
+
+            fetchFeed(f, allocator) catch {
+                //TODO
+            };
+
+            printFeed(f, allocator);
         },
         else => {
             return;
