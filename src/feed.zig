@@ -6,8 +6,9 @@ const std = @import("std");
 
 const util = @import("./util.zig");
 const parser = @import("./xml/parser.zig");
+const col = @import("./colors.zig");
 
-const offset = 4;
+const offset = 3;
 
 pub const Item = struct {
     title: [*:0]const u8,
@@ -95,7 +96,7 @@ pub fn initFeed(f: *Feed, link: []const u8, height: c_int, width: c_int, y: c_in
 
     f.win = win;
 
-    f.width = width - 3;
+    f.width = width - 2;
     f.height = height - 2;
 
     f.link = link;
@@ -159,7 +160,7 @@ fn printWrappedText(text: [*:0]const u8, len: u64, x: c_int, y: c_int, win: ?*nc
 fn printItem(item: Item, feed: *Feed, allocator: std.mem.Allocator) c_int {
     const y = item.y - feed.items[feed.top_item].y + 1;
 
-    _ = nc.mvwprintw(feed.win, y, 1, " *  ");
+    _ = nc.mvwprintw(feed.win, y, 1, "   ");
 
     var lines: c_int = 0;
 
@@ -173,10 +174,16 @@ fn printItem(item: Item, feed: *Feed, allocator: std.mem.Allocator) c_int {
     const wrapped_desc = wrapText(item.desc, feed.width - offset, allocator);
     defer allocator.free(std.mem.span(wrapped_desc));
 
+    _ = nc.wattron(feed.win, nc.A_BOLD);
     lines += printWrappedText(wrapped_title, title_len, offset + 1, y, feed.win) + 1;
+    _ = nc.wattroff(feed.win, nc.A_BOLD);
     lines += printWrappedText(wrapped_desc, desc_len, offset + 1, y + lines, feed.win);
 
-    return lines;
+    _ = nc.wattron(feed.win, nc.COLOR_PAIR(col.link));
+    _ = nc.mvwprintw(feed.win, y + lines, offset + 1, item.link);
+    _ = nc.wattroff(feed.win, nc.COLOR_PAIR(col.link));
+
+    return lines + 1;
 }
 
 pub fn wipeFeed(feed: *Feed) void {
